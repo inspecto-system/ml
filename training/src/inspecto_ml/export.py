@@ -77,18 +77,18 @@ class LinearProbe(nn.Module):
         return torch.softmax(logits, dim=1)
 
 
-def export_onnx(model: nn.Module, path: Path, crop: int) -> None:
-    """Write the model as ONNX with a dynamic batch dimension."""
+def export_onnx(model: nn.Module, path: Path, crop: int, *, dynamic_batch: bool = True) -> None:
+    """Write the model as ONNX with a dynamic batch or a single-image input."""
     model.eval()
     example = torch.zeros(1, 3, crop, crop)
-    batch = torch.export.Dim("batch", min=1, max=64)
+    shapes = {"images": {0: torch.export.Dim("batch", min=1, max=64)}} if dynamic_batch else None
     torch.onnx.export(
         model,
         (example,),
         str(path),
         input_names=["image"],
         output_names=["probabilities"],
-        dynamic_shapes={"images": {0: batch}},
+        dynamic_shapes=shapes,
         external_data=False,
     )
 
@@ -104,17 +104,28 @@ class Equivalence:
 
 @torch.inference_mode()
 def check_equivalence(
-    model: nn.Module, path: Path, torch_batch: np.ndarray, onnx_batch: np.ndarray
+    model: nn.Module,
+    path: Path,
+    torch_batch: np.ndarray,
+    onnx_batch: np.ndarray,
+    *,
+    batch_size: int | None = None,
 ) -> Equivalence:
     """Compare PyTorch on ``torch_batch`` with ONNX Runtime on ``onnx_batch`` (same images).
 
     The batches may come from different preprocessing implementations: the check then covers
-    both the export and the preprocessing of ml-service.
+    both the export and the preprocessing of ml-service. Fixed-input graphs can be run in chunks.
     """
     model.eval()
     expected = model(torch.from_numpy(torch_batch)).numpy()
     session = onnxruntime.InferenceSession(str(path), providers=["CPUExecutionProvider"])
-    actual = np.asarray(session.run(None, {"image": onnx_batch})[0])
+    step = batch_size or len(onnx_batch)
+    actual = np.concatenate(
+        [
+            np.asarray(session.run(None, {"image": onnx_batch[start : start + step]})[0])
+            for start in range(0, len(onnx_batch), step)
+        ]
+    )
     return Equivalence(
         images=len(onnx_batch),
         max_abs_difference=float(np.max(np.abs(expected - actual))),
