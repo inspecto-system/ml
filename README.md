@@ -83,6 +83,37 @@ MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W)":/repo -w /repo/training -e TOR
     --features ../data/features --out ../data/runs/baseline.json'
 ```
 
+## Оценка на фото из открытых источников (ML-07)
+
+Скрипт сравнивает действующую ONNX-модель и веса ConvNeXt-Tiny и DeiT-Small. Для новых моделей он выбирает порог на сохранённой валидационной части. Фото Commons нужны только для сравнения готовых моделей. Отчёт показывает результаты по подтверждённым меткам и отдельно те же метрики с добавлением предварительных меток. Интервал для macro-F1 рассчитывается повторной выборкой групп объектов внутри каждого класса. Повреждённые обои берутся из отдельного фотопилота.
+
+Запуск из `training/` после установки зависимостей:
+
+```sh
+uv run python -m inspecto_ml.own_evaluation_cli \
+  --data ../data \
+  --reference ../data/models/resnet50-logreg-917dcdb8 \
+  --dataset ../data/own/ml06-commons-v5 \
+  --confirmed-labels ../data/own/ml06-commons-v4/labels.csv \
+  --pilot ../data/own/pilot-walls \
+  --out ../data/runs/ml07/commons-v5.json
+```
+
+Нужны исходный `split.json`, кэш его валидационных фото и отчёты дообучения. Скрипт проверяет таблицы и наличие всех фото, применяет ориентацию EXIF, удаляет метаданные из копий в памяти и записывает только сводные числа.
+
+Чтобы экспортировать выбранный ConvNeXt-Tiny с порогом из отчёта, из `training/` выполни:
+
+```sh
+uv run python -m inspecto_ml.export_finetuned_cli \
+  --data ../data \
+  --dataset ../data/own/ml06-commons-v5 \
+  --evaluation ../data/runs/ml07/commons-v5.json \
+  --model convnext_tiny \
+  --out-dir ../data/models/convnext-tiny-917dcdb8
+```
+
+Скрипт сохраняет `model.onnx` и `model.json` после проверки совпадения первого класса и расхождения вероятностей менее `1e-3` между PyTorch и ONNX Runtime. Готовый каталог подключается через `ML_MODEL_DIR`.
+
 ## ml-service (T-601)
 
 FastAPI + ONNX Runtime (CPU). `POST /internal/v1/classify {photoId}` — принимает только сервисный токен core-service со scope `ml.classify` (RS256, JWKS core, issuer, audience `inspecto-internal`), сам скачивает вариант `preview` фото из media-service своим токеном (клиент `ml-service`, scope `photos.read`) и возвращает до трёх категорий; «нет дефекта» или уверенность ниже порога модели — пустой список. Ошибки — RFC 9457 (`application/problem+json`), заголовок `X-Request-Id`. `GET /health/ready` — `503`, пока модель не загружена.
